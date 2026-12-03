@@ -5,6 +5,8 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-03
+
 ### Added
 
 - `filagora:memberships:reconcile` asks PayPal about PayPal memberships whose paid period ended a day or more ago and that still give access, and applies what PayPal holds (`--limit`, `--dry-run`). Schedule it daily: a cancellation or renewal event that never arrived is no longer left unapplied.
