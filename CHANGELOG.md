@@ -5,6 +5,8 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-03
+
 ### Fixed
 
 - A webhook delivery missing PayPal's signature headers is refused before PayPal is asked about it, and a delivery PayPal rejects with a 4xx is logged as a warning and no longer reported as an exception. Only PayPal being unavailable is reported.
