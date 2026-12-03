@@ -33,6 +33,14 @@ class PayPalWebhookHandler
         'BILLING.SUBSCRIPTION.SUSPENDED',
     ];
 
+    private const REQUIRED_HEADERS = [
+        'paypal-auth-algo',
+        'paypal-cert-url',
+        'paypal-transmission-id',
+        'paypal-transmission-sig',
+        'paypal-transmission-time',
+    ];
+
     public function __construct(
         private readonly PayPalClient $client,
         private readonly PayPalSubscriptions $subscriptions,
@@ -49,12 +57,31 @@ class PayPalWebhookHandler
         $eventId = trim((string) Arr::get($payload, 'id', ''));
         $eventType = trim((string) Arr::get($payload, 'event_type', ''));
 
+        // PayPal signs every delivery, so one without its signature headers did not come from
+        // PayPal. Refuse it here rather than spend a call to PayPal that can only answer 400.
+        foreach (self::REQUIRED_HEADERS as $name) {
+            if (trim((string) ($headers[$name] ?? '')) === '') {
+                $this->channel()->warning('PayPal webhook refused: a signature header is missing.', [
+                    ...$this->context($headers, $payload, $rawBody),
+                    'missing_header' => $name,
+                ]);
+
+                return false;
+            }
+        }
+
         try {
             $verification = $this->client->verifyWebhookSignature($headers, $payload);
         } catch (Throwable $exception) {
-            report($exception);
+            // A 4xx means PayPal judged what was sent to be unacceptable, which is the sender's
+            // doing and not a failure of ours; only PayPal being unavailable is reported.
+            $rejected = $exception instanceof RequestException && $exception->response->status() < 500;
 
-            $this->channel()->error('PayPal webhook signature verification request failed.', [
+            if (! $rejected) {
+                report($exception);
+            }
+
+            $this->channel()->{$rejected ? 'warning' : 'error'}('PayPal webhook signature verification request failed.', [
                 ...$this->context($headers, $payload, $rawBody),
                 'paypal_status' => $exception instanceof RequestException ? $exception->response->status() : null,
             ]);
