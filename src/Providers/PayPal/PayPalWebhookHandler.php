@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Filagora\Memberships\Providers\PayPal;
 
+use Filagora\Memberships\Exceptions\ProviderUnavailable;
 use Filagora\Memberships\Models\BillingEventLog;
 use Filagora\Memberships\Services\BillingEvents;
 use Illuminate\Http\Client\RequestException;
@@ -15,8 +16,11 @@ use Throwable;
 /**
  * Takes a PayPal webhook delivery: checks it with PayPal, records it once, and applies the
  * subscription events to the membership they are about. A delivery that cannot be verified is
- * refused (the caller answers 400, so PayPal retries); one that was verified is acknowledged even
- * if applying it failed, because the failure is recorded and PayPal resending it would not help.
+ * refused (the caller answers 400, so PayPal retries) and only logged: anyone can post to the
+ * webhook, so nothing it says is stored or allowed to touch a stored event until PayPal vouches
+ * for it. A verified one is acknowledged even if applying it failed, because the failure is
+ * recorded and PayPal resending it would not help; the exception is PayPal itself being
+ * unavailable when asked for the subscription, which a resend may get past.
  */
 class PayPalWebhookHandler
 {
@@ -44,7 +48,6 @@ class PayPalWebhookHandler
     {
         $eventId = trim((string) Arr::get($payload, 'id', ''));
         $eventType = trim((string) Arr::get($payload, 'event_type', ''));
-        $log = $this->events->find('paypal', $eventId, $eventType, $payload);
 
         try {
             $verification = $this->client->verifyWebhookSignature($headers, $payload);
@@ -55,7 +58,6 @@ class PayPalWebhookHandler
                 ...$this->context($headers, $payload, $rawBody),
                 'paypal_status' => $exception instanceof RequestException ? $exception->response->status() : null,
             ]);
-            $this->events->markFailed($log, $payload, $eventType, $exception);
 
             return false;
         }
@@ -66,10 +68,11 @@ class PayPalWebhookHandler
                 'paypal_verification_status' => $verification['verification_status'],
                 'paypal_verification_response' => $verification['response'],
             ]);
-            $this->events->markFailed($log, $payload, $eventType, 'PayPal webhook signature verification failed.');
 
             return false;
         }
+
+        $log = $this->events->find('paypal', $eventId, $eventType, $payload);
 
         if (! $log instanceof BillingEventLog || $this->events->isProcessed($log)) {
             return true;
@@ -81,10 +84,16 @@ class PayPalWebhookHandler
             if (in_array($eventType, self::SUBSCRIPTION_EVENTS, true)) {
                 $resource = Arr::get($payload, 'resource', []);
 
-                $this->subscriptions->sync(is_array($resource) ? $resource : [], $eventType);
+                $this->subscriptions->refresh(is_array($resource) ? $resource : [], $eventType);
             }
 
             $this->events->markProcessed($log);
+        } catch (ProviderUnavailable $exception) {
+            report($exception);
+
+            $this->events->markFailed($log, $payload, $eventType, $exception);
+
+            return false;
         } catch (Throwable $exception) {
             report($exception);
 

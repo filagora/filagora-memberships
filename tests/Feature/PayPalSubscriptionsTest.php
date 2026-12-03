@@ -6,6 +6,7 @@ use Filagora\Memberships\Enums\SubscriptionRefusal;
 use Filagora\Memberships\Exceptions\SubscriptionRefused;
 use Filagora\Memberships\Models\UserMembership;
 use Filagora\Memberships\Providers\PayPal\PayPalSubscriptions;
+use Filagora\Memberships\Services\MembershipTransitions;
 use Filagora\Memberships\Tests\Support\PayPalFixtures as PayPal;
 use Filagora\Memberships\Tests\Support\TestUser;
 use Illuminate\Support\Facades\Http;
@@ -218,4 +219,39 @@ it('goes by the cancel event when the resource it carries still says active', fu
 
     expect($membership->status)->toBe('canceling')
         ->and($membership->ends_at->equalTo(now()->addDays(5)))->toBeTrue();
+});
+
+it('does not let an event of a replaced subscription change the membership that now holds another', function () {
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-NEW', 'status' => 'active']);
+
+    expect($this->subscriptions->sync(PayPal::subscription('I-OLD', ['status' => 'CANCELLED', 'custom_id' => 'membership:'.$membership->id]), 'BILLING.SUBSCRIPTION.CANCELLED'))->toBeNull()
+        ->and($membership->refresh()->status)->toBe('active')
+        ->and($membership->provider_subscription_id)->toBe('I-NEW');
+});
+
+it('still finds a new membership by its custom id before it holds a subscription id', function () {
+    $membership = PayPal::membership($this->plan);
+
+    expect($this->subscriptions->sync(PayPal::subscription('I-9', ['custom_id' => 'membership:'.$membership->id]), 'BILLING.SUBSCRIPTION.ACTIVATED'))->not->toBeNull()
+        ->and($membership->refresh()->provider_subscription_id)->toBe('I-9');
+});
+
+it('does not reopen a membership staff ended while its subscription is still active at PayPal', function () {
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1', 'status' => 'active', 'current_period_end' => now()->addDays(20)]);
+    app(MembershipTransitions::class)->markCanceled($membership);
+
+    $this->subscriptions->sync(PayPal::subscription('I-1', ['status' => 'ACTIVE', 'billing_info' => ['next_billing_time' => now()->addDays(20)->toIso8601String()]]), 'BILLING.SUBSCRIPTION.UPDATED');
+
+    expect($membership->refresh()->status)->toBe('canceled')
+        ->and($membership->isCurrentlyActive())->toBeFalse();
+});
+
+it('applies a new subscription for a membership staff ended earlier', function () {
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1', 'status' => 'active']);
+    app(MembershipTransitions::class)->markCanceled($membership);
+    $membership->refresh()->update(['provider_subscription_id' => 'I-2', 'status' => 'pending']);
+
+    $this->subscriptions->sync(PayPal::subscription('I-2'), 'BILLING.SUBSCRIPTION.ACTIVATED');
+
+    expect($membership->refresh()->status)->toBe('active');
 });

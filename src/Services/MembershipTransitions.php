@@ -43,10 +43,13 @@ class MembershipTransitions
 
     public function markCanceled(UserMembership $membership, ?Model $actor = null): UserMembership
     {
+        $now = now();
+
         $membership->fill([
             'status' => MembershipStatus::CANCELED->value,
-            'canceled_at' => $membership->canceled_at ?? now(),
-            'ends_at' => $membership->ends_at ?? now(),
+            'canceled_at' => $membership->canceled_at ?? $now,
+            'ends_at' => $membership->ends_at ?? $now,
+            'current_period_end' => $membership->current_period_end?->isFuture() ? $now : $membership->current_period_end,
             'meta' => $this->metaWithActor($membership, 'dashboard_mark_canceled', $actor),
         ])->save();
 
@@ -76,8 +79,13 @@ class MembershipTransitions
      */
     private function metaWithActor(UserMembership $membership, string $action, ?Model $actor): array
     {
+        $ending = in_array($action, ['dashboard_mark_canceled', 'dashboard_end_now'], true);
+
         return array_filter([
             ...($membership->meta ?? []),
+            // Ending it by hand leaves the provider's subscription alone; remember which one, so
+            // what the provider says about it afterwards does not give the access back.
+            ...($ending && filled($membership->provider_subscription_id) ? ['staff_ended_subscription_id' => (string) $membership->provider_subscription_id] : []),
             'dashboard_last_action' => $action,
             'dashboard_last_action_by_user_id' => $actor?->getKey(),
             'dashboard_last_action_at' => now()->toIso8601String(),

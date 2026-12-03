@@ -17,6 +17,7 @@ use Filagora\Entitlements\Registry\Definition;
 use Filagora\Entitlements\Registry\EntitlementRegistry;
 use Filagora\Forums\Targeting\TargetingRules;
 use Filagora\Memberships\Billing\ProviderRegistry;
+use Filagora\Memberships\Console\ReconcileMembershipsCommand;
 use Filagora\Memberships\Entitlements\BumpEntitlementsCache;
 use Filagora\Memberships\Entitlements\MembershipEntitlementKeys;
 use Filagora\Memberships\Entitlements\MembershipGrantSource;
@@ -81,6 +82,8 @@ class MembershipsServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
+            $this->commands([ReconcileMembershipsCommand::class]);
+
             $this->publishes([
                 __DIR__.'/../config/filagora-memberships.php' => config_path('filagora-memberships.php'),
             ], 'filagora-memberships-config');

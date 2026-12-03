@@ -15,6 +15,7 @@ return [
         'unknown_subscription' => 'The payment provider has no such subscription.',
         'unknown_plan' => 'No membership plan is set up for that subscription.',
         'end_date_required' => 'An end date is required to mark a membership as canceling.',
+        'not_cancellable' => 'This membership cannot be cancelled: it is not active.',
     ],
 
     'webhook_invalid' => 'The webhook delivery could not be processed.',

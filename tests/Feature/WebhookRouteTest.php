@@ -35,10 +35,11 @@ it('is a named route outside the web group, rate limited', function () {
         ->and($route->getControllerClass())->toBe(PayPalWebhookController::class);
 });
 
-it('takes a verified delivery, applies it and answers 200', function () {
+it('takes a verified delivery, applies what PayPal holds for it and answers 200', function () {
     Http::fake([
         'paypal.test/v1/oauth2/token' => Http::response(['access_token' => 'T', 'expires_in' => 3600]),
         'paypal.test/v1/notifications/verify-webhook-signature' => Http::response(['verification_status' => 'SUCCESS']),
+        'paypal.test/v1/billing/subscriptions/I-1' => Http::response(PayPal::subscription('I-1')),
     ]);
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
 

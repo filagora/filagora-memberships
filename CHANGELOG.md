@@ -5,6 +5,18 @@ All notable changes to this package are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `filagora:memberships:reconcile` asks PayPal about PayPal memberships whose paid period ended a day or more ago and that still give access, and applies what PayPal holds (`--limit`, `--dry-run`). Schedule it daily: a cancellation or renewal event that never arrived is no longer left unapplied.
+
+### Fixed
+
+- A webhook delivery that does not verify is logged only. Nothing it says is stored, and it can no longer change or replace the record of a processed event.
+- A verified subscription event applies what PayPal holds for the subscription now, not the copy inside the event, so a late or retried older event cannot reopen a cancelled subscription. When PayPal cannot be asked, the delivery is not acknowledged and PayPal sends it again.
+- An event of a replaced subscription no longer changes the membership that now holds another one (the `custom_id` match applies only while the membership holds no subscription).
+- A member can cancel only an active, trialing or past-due membership. Cancelling a membership staff ended no longer gives its access back, a suspended one ends at once, and one with no paid-through date ends at once instead of staying open-ended.
+- Marking a membership canceled or ending it by hand also ends its paid period, and remembers the subscription, so PayPal events for that subscription do not reopen it.
+
 ## [0.1.5] - 2026-11-27
 
 ### Changed

@@ -107,6 +107,18 @@ class UserMembership extends Model
         });
     }
 
+    /**
+     * Whether staff ended this membership by hand while it held this subscription. Ending it that
+     * way leaves the subscription at the provider alone, so what the provider says about that
+     * subscription afterwards must not reopen it.
+     */
+    public function endedByStaffFor(string $subscriptionId): bool
+    {
+        return $this->status === MembershipStatus::CANCELED->value
+            && $subscriptionId !== ''
+            && data_get($this->meta, 'staff_ended_subscription_id') === $subscriptionId;
+    }
+
     public function isCurrentlyActive(): bool
     {
         if (in_array($this->status, [MembershipStatus::ACTIVE->value, MembershipStatus::TRIALING->value], true)) {

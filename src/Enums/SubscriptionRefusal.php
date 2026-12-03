@@ -20,6 +20,7 @@ enum SubscriptionRefusal: string
     case UNKNOWN_SUBSCRIPTION = 'unknown_subscription';
     case UNKNOWN_PLAN = 'unknown_plan';
     case END_DATE_REQUIRED = 'end_date_required';
+    case NOT_CANCELLABLE = 'not_cancellable';
 
     public function message(): string
     {
