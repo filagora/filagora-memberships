@@ -10,6 +10,7 @@ use Filagora\Memberships\Exceptions\SubscriptionRefused;
 use Filagora\Memberships\Models\MembershipPlan;
 use Filagora\Memberships\Models\UserMembership;
 use Filagora\Memberships\Services\Memberships;
+use Filagora\Memberships\Services\MembershipTransitions;
 use Filagora\Memberships\Tests\Support\FakeProvider;
 use Filagora\Memberships\Tests\Support\TestUser;
 use Illuminate\Support\Facades\Event;
@@ -302,4 +303,47 @@ it('announces a change to each of the things that decide what a membership grant
     $membership->update(['subscription_name' => 'renamed', 'meta' => ['x' => 1], 'canceled_at' => now(), 'trial_ends_at' => now()]);
 
     Event::assertDispatchedTimes(MembershipChanged::class, 4);
+});
+
+it('refuses to cancel a membership staff have ended, so its access does not come back', function () {
+    $membership = $this->service->subscribe($this->user, svcPaidPlan())->membership;
+    $membership->update(['status' => 'active', 'current_period_end' => now()->addDays(10)]);
+    app(MembershipTransitions::class)->markCanceled($membership);
+
+    expect(refusalOf(fn () => $this->service->cancel($this->user, $membership->refresh())))->toBe(SubscriptionRefusal::NOT_CANCELLABLE)
+        ->and($membership->refresh()->status)->toBe('canceled')
+        ->and($membership->isCurrentlyActive())->toBeFalse()
+        ->and($this->provider->canceled)->toBe([]);
+});
+
+it('refuses to cancel a membership that is already ending, has ended, or never started', function (string $status) {
+    $membership = $this->service->subscribe($this->user, svcPaidPlan())->membership;
+    $membership->update(['status' => $status, 'current_period_end' => now()->addDays(10), 'ends_at' => $status === 'canceling' ? now()->addDays(10) : null]);
+
+    expect(refusalOf(fn () => $this->service->cancel($this->user, $membership)))->toBe(SubscriptionRefusal::NOT_CANCELLABLE)
+        ->and($membership->refresh()->status)->toBe($status)
+        ->and($this->provider->canceled)->toBe([]);
+})->with(['canceling', 'canceled', 'pending', 'unpaid']);
+
+it('ends an unpaid (past due) membership at once when its owner cancels it', function () {
+    $membership = $this->service->subscribe($this->user, svcPaidPlan())->membership;
+    $membership->update(['status' => 'past_due', 'current_period_end' => null, 'ends_at' => null]);
+
+    $canceled = $this->service->cancel($this->user, $membership);
+
+    expect($this->provider->canceled)->toBe([$membership->id])
+        ->and($canceled->status)->toBe('canceled')
+        ->and($canceled->ends_at->equalTo(now()))->toBeTrue()
+        ->and($canceled->isCurrentlyActive())->toBeFalse();
+});
+
+it('ends a provider-billed membership at once when it has no paid-through date to keep', function () {
+    $membership = $this->service->subscribe($this->user, svcPaidPlan())->membership;
+    $membership->update(['status' => 'active', 'current_period_end' => null, 'ends_at' => null]);
+
+    $canceled = $this->service->cancel($this->user, $membership);
+
+    expect($canceled->status)->toBe('canceled')
+        ->and($canceled->ends_at)->not->toBeNull()
+        ->and($canceled->isCurrentlyActive())->toBeFalse();
 });

@@ -115,3 +115,21 @@ it('gives the user model its memberships, plans, and the two membership question
 
     expect($user->refresh()->hasActiveMembership())->toBeFalse();
 });
+
+it('marks a membership staff end by hand with its subscription, so the provider cannot reopen it', function (string $action) {
+    $membership = transitionMembership(['provider_subscription_id' => 'I-STAFF', 'current_period_end' => now()->addDays(20)]);
+
+    $ended = $this->transitions->{$action}($membership, $this->admin);
+
+    expect($ended->meta['staff_ended_subscription_id'])->toBe('I-STAFF')
+        ->and($ended->endedByStaffFor('I-STAFF'))->toBeTrue()
+        ->and($ended->endedByStaffFor('I-OTHER'))->toBeFalse();
+})->with(['markCanceled', 'endNow']);
+
+it('ends the paid period too when staff mark a membership canceled', function () {
+    $membership = transitionMembership(['current_period_end' => now()->addDays(20)]);
+
+    $ended = $this->transitions->markCanceled($membership);
+
+    expect($ended->current_period_end->equalTo(now()))->toBeTrue();
+});

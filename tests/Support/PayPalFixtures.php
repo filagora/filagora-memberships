@@ -6,15 +6,24 @@ namespace Filagora\Memberships\Tests\Support;
 
 use Filagora\Memberships\Models\MembershipPlan;
 use Filagora\Memberships\Models\UserMembership;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Monolog\Handler\TestHandler;
 
 final class PayPalFixtures
 {
+    /**
+     * The subscriptions PayPal holds, by id: what it answers when asked for one.
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    private static array $atPayPal = [];
+
     public static function configure(): void
     {
         Cache::flush();
+        self::$atPayPal = [];
         config([
             'filagora-memberships.paypal.client_id' => 'client',
             'filagora-memberships.paypal.client_secret' => 'secret',
@@ -32,8 +41,30 @@ final class PayPalFixtures
     {
         Http::fake($routes + [
             'paypal.test/v1/oauth2/token' => Http::response(['access_token' => 'TOKEN', 'expires_in' => 3600]),
+            'paypal.test/v1/billing/subscriptions/*' => static function (Request $request) {
+                $id = rawurldecode(basename((string) parse_url($request->url(), PHP_URL_PATH)));
+
+                return $request->method() === 'GET' && isset(self::$atPayPal[$id])
+                    ? Http::response(self::$atPayPal[$id])
+                    : Http::response(['name' => 'RESOURCE_NOT_FOUND'], 404);
+            },
             '*' => Http::response([], 404),
         ]);
+    }
+
+    /**
+     * Make PayPal hold these subscriptions as they are now. With `$replace` false, one it already
+     * holds is left as it is.
+     *
+     * @param  array<string, mixed>  $subscription
+     */
+    public static function holds(array $subscription, bool $replace = true): void
+    {
+        $id = (string) ($subscription['id'] ?? '');
+
+        if ($id !== '' && ($replace || ! isset(self::$atPayPal[$id]))) {
+            self::$atPayPal[$id] = $subscription;
+        }
     }
 
     /**

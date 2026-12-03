@@ -22,6 +22,21 @@ function verifiedBy(string $status = 'SUCCESS'): void
     PayPal::fakeHttp(['paypal.test/v1/notifications/verify-webhook-signature' => Http::response(['verification_status' => $status])]);
 }
 
+/**
+ * Hand a delivery to the handler. Asked for the subscription, PayPal answers with the event's own
+ * resource, unless the test has said what PayPal holds.
+ *
+ * @param  array<string, mixed>  $payload
+ */
+function receive(array $payload, string $rawBody = ''): bool
+{
+    if (is_array($payload['resource'] ?? null)) {
+        PayPal::holds($payload['resource'], replace: false);
+    }
+
+    return test()->handler->handle(PayPal::headers(), $payload, $rawBody);
+}
+
 function webhookLogs(): array
 {
     return Log::channel('array')->getLogger()->getHandlers()[0]->getRecords();
@@ -32,7 +47,7 @@ it('applies a verified subscription event to the membership and records it once'
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
 
-    expect($this->handler->handle(PayPal::headers(), $payload))->toBeTrue();
+    expect(receive($payload))->toBeTrue();
 
     $log = BillingEventLog::where('event_id', 'WH-EVT-1')->first();
 
@@ -50,26 +65,22 @@ it('does not apply a delivery it has already processed', function () {
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
 
-    $this->handler->handle(PayPal::headers(), $payload);
+    receive($payload);
     $membership->update(['status' => 'canceled']);
 
-    expect($this->handler->handle(PayPal::headers(), $payload))->toBeTrue()
+    expect(receive($payload))->toBeTrue()
         ->and($membership->refresh()->status)->toBe('canceled')
         ->and(BillingEventLog::count())->toBe(1);
 });
 
-it('refuses a delivery PayPal says is not genuine, and changes nothing but the record of it', function () {
+it('refuses a delivery PayPal says is not genuine, records nothing of it, and logs it', function () {
     verifiedBy('FAILURE');
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
     $payload = PayPal::event('WH-FORGED', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
 
-    expect($this->handler->handle(PayPal::headers(), $payload, json_encode($payload)))->toBeFalse()
-        ->and($membership->refresh()->status)->toBe('pending');
-
-    $log = BillingEventLog::where('event_id', 'WH-FORGED')->first();
-
-    expect($log->processing_status)->toBe('failed')
-        ->and($log->error_message)->toBe('PayPal webhook signature verification failed.')
+    expect(receive($payload, json_encode($payload)))->toBeFalse()
+        ->and($membership->refresh()->status)->toBe('pending')
+        ->and(BillingEventLog::count())->toBe(0)
         ->and(webhookLogs()[0]['message'])->toBe('PayPal webhook signature verification failed.')
         ->and(webhookLogs()[0]['context'])->toMatchArray(['event_id' => 'WH-FORGED', 'paypal_verification_status' => 'FAILURE', 'transmission_id' => 'T-1', 'webhook_id_configured' => true]);
 });
@@ -79,29 +90,29 @@ it('processes a failed delivery when PayPal sends it again and it verifies', fun
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
 
     verifiedBy('FAILURE');
-    $this->handler->handle(PayPal::headers(), $payload);
+    receive($payload);
 
     verifiedBy('SUCCESS');
     // A fresh fake: the earlier stub would answer first.
     Http::swap(new Factory);
     PayPal::fakeHttp(['paypal.test/v1/notifications/verify-webhook-signature' => Http::response(['verification_status' => 'SUCCESS'])]);
 
-    expect($this->handler->handle(PayPal::headers(), $payload))->toBeTrue()
+    expect(receive($payload))->toBeTrue()
         ->and($membership->refresh()->status)->toBe('active')
         ->and(BillingEventLog::where('event_id', 'WH-EVT-1')->first()->processing_status)->toBe('processed')
         ->and(BillingEventLog::count())->toBe(1);
 });
 
-it('refuses, reports and records a delivery it could not verify because PayPal could not be asked', function () {
+it('refuses, reports and logs a delivery it could not verify because PayPal could not be asked, recording nothing', function () {
     Exceptions::fake();
     PayPal::fakeHttp(['paypal.test/v1/notifications/verify-webhook-signature' => Http::response([], 500)]);
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
 
-    expect($this->handler->handle(PayPal::headers(), $payload))->toBeFalse();
+    expect(receive($payload))->toBeFalse();
 
     Exceptions::assertReportedCount(1);
 
-    expect(BillingEventLog::first()->processing_status)->toBe('failed')
+    expect(BillingEventLog::count())->toBe(0)
         ->and(webhookLogs()[0]['message'])->toBe('PayPal webhook signature verification request failed.')
         ->and(webhookLogs()[0]['context']['paypal_status'])->toBe(500);
 });
@@ -109,8 +120,8 @@ it('refuses, reports and records a delivery it could not verify because PayPal c
 it('acknowledges a verified delivery that names no event, without recording it', function () {
     verifiedBy();
 
-    expect($this->handler->handle(PayPal::headers(), ['summary' => 'ping']))->toBeTrue()
-        ->and($this->handler->handle(PayPal::headers(), ['id' => 'WH-1']))->toBeTrue()
+    expect(receive(['summary' => 'ping']))->toBeTrue()
+        ->and(receive(['id' => 'WH-1']))->toBeTrue()
         ->and(BillingEventLog::count())->toBe(0);
 });
 
@@ -118,7 +129,7 @@ it('records an event it does not act on as processed', function () {
     verifiedBy();
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
 
-    expect($this->handler->handle(PayPal::headers(), PayPal::event('WH-PAY', 'PAYMENT.SALE.COMPLETED', PayPal::subscription('I-1'))))->toBeTrue()
+    expect(receive(PayPal::event('WH-PAY', 'PAYMENT.SALE.COMPLETED', PayPal::subscription('I-1'))))->toBeTrue()
         ->and($membership->refresh()->status)->toBe('pending')
         ->and(BillingEventLog::first()->processing_status)->toBe('processed');
 });
@@ -129,7 +140,7 @@ it('records a failure while applying an event, acknowledges it, and reports it',
     PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1', ['start_time' => 'not a date at all']));
 
-    expect($this->handler->handle(PayPal::headers(), $payload))->toBeTrue();
+    expect(receive($payload))->toBeTrue();
 
     Exceptions::assertReportedCount(1);
     $log = BillingEventLog::first();
@@ -143,8 +154,8 @@ it('logs whether the body survives being decoded and encoded again, so a failed 
     verifiedBy('FAILURE');
     $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', ['id' => 'I-1', 'url' => 'https://x.test/a']);
 
-    $this->handler->handle(PayPal::headers(), $payload, json_encode($payload, JSON_UNESCAPED_SLASHES));
-    $this->handler->handle(PayPal::headers(), [...$payload, 'id' => 'WH-EVT-2'], '{"id": "WH-EVT-2",  "padded": true}');
+    receive($payload, json_encode($payload, JSON_UNESCAPED_SLASHES));
+    receive([...$payload, 'id' => 'WH-EVT-2'], '{"id": "WH-EVT-2",  "padded": true}');
 
     $lossless = webhookLogs()[0]['context'];
     $lossy = webhookLogs()[1]['context'];
@@ -160,7 +171,7 @@ it('acts on each kind of subscription event and on no other', function (string $
     verifiedBy();
     $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
 
-    $this->handler->handle(PayPal::headers(), PayPal::event('WH-EVT', $eventType, PayPal::subscription('I-1')));
+    receive(PayPal::event('WH-EVT', $eventType, PayPal::subscription('I-1')));
 
     expect($membership->refresh()->meta['event_type'] ?? null)->toBe($acts ? $eventType : null);
 })->with([
@@ -173,3 +184,81 @@ it('acts on each kind of subscription event and on no other', function (string $
     ['BILLING.SUBSCRIPTION.PAYMENT.FAILED', false],
     ['PAYMENT.SALE.COMPLETED', false],
 ]);
+
+it('leaves the record of a processed event exactly as it was when a delivery that does not verify reuses its id', function () {
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
+    verifiedBy();
+    receive(PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1')));
+    $before = BillingEventLog::query()->sole()->getAttributes();
+
+    Http::swap(new Factory);
+    verifiedBy('FAILURE');
+    $forged = PayPal::event('WH-EVT-1', 'FORGED.TYPE', ['id' => 'I-1', 'note' => str_repeat('x', 5000)]);
+
+    expect(receive($forged))->toBeFalse()
+        ->and(BillingEventLog::query()->sole()->getAttributes())->toBe($before)
+        ->and($membership->refresh()->status)->toBe('active');
+});
+
+it('records nothing and asks PayPal nothing about a subscription when no webhook id is configured', function () {
+    config(['filagora-memberships.paypal.webhook_id' => '']);
+    PayPal::fakeHttp();
+
+    expect(receive(PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'))))->toBeFalse()
+        ->and(BillingEventLog::count())->toBe(0);
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/v1/billing/subscriptions/'));
+});
+
+it('applies what PayPal holds now, so an older event arriving after a cancellation does not reopen it', function () {
+    verifiedBy();
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
+    $cancelled = PayPal::subscription('I-1', ['status' => 'CANCELLED', 'status_update_time' => '2026-10-20T09:00:00Z', 'billing_info' => ['next_billing_time' => null]]);
+    PayPal::holds($cancelled);
+
+    receive(PayPal::event('WH-CANCEL', 'BILLING.SUBSCRIPTION.CANCELLED', $cancelled));
+    $afterCancel = $membership->refresh()->status;
+
+    // A retried ACTIVATED from before the cancellation, its snapshot still saying ACTIVE.
+    expect(receive(PayPal::event('WH-OLD-ACTIVATE', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'))))->toBeTrue()
+        ->and($afterCancel)->toBe('canceled')
+        ->and($membership->refresh()->status)->toBe('canceled')
+        ->and($membership->isCurrentlyActive())->toBeFalse();
+});
+
+it('does not acknowledge a verified event while PayPal cannot be asked for the subscription, so PayPal sends it again', function () {
+    Exceptions::fake();
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-1']);
+    PayPal::fakeHttp([
+        'paypal.test/v1/notifications/verify-webhook-signature' => Http::response(['verification_status' => 'SUCCESS']),
+        'paypal.test/v1/billing/subscriptions/*' => Http::response([], 503),
+    ]);
+    $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
+
+    expect(test()->handler->handle(PayPal::headers(), $payload))->toBeFalse()
+        ->and($membership->refresh()->status)->toBe('pending')
+        ->and(BillingEventLog::query()->sole()->processing_status)->toBe('failed');
+
+    Http::swap(new Factory);
+    verifiedBy();
+
+    expect(receive($payload))->toBeTrue()
+        ->and($membership->refresh()->status)->toBe('active')
+        ->and(BillingEventLog::query()->sole()->processing_status)->toBe('processed');
+});
+
+it('acknowledges and records as failed an event for a subscription PayPal does not know', function () {
+    Exceptions::fake();
+    verifiedBy();
+    $membership = PayPal::membership($this->plan, ['provider_subscription_id' => 'I-GONE']);
+
+    expect(test()->handler->handle(PayPal::headers(), PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-GONE'))))->toBeTrue()
+        ->and($membership->refresh()->status)->toBe('pending')
+        ->and(BillingEventLog::query()->sole()->processing_status)->toBe('failed');
+});
+
+it('does not ask PayPal about a subscription no membership holds', function () {
+    verifiedBy();
+
+    expect(receive(PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-NOBODY'))))->toBeTrue();
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/v1/billing/subscriptions/'));
+});

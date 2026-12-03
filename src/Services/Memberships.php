@@ -158,6 +158,16 @@ class Memberships
             throw new SubscriptionRefused(SubscriptionRefusal::NOT_YOUR_MEMBERSHIP);
         }
 
+        // Only a membership that is giving access, or is suspended for non-payment, can be cancelled
+        // here. Cancelling must never turn an ended or never-started membership into one that gives
+        // access, which is what staff ending one by hand, or an unpaid one, would otherwise allow.
+        $status = (string) $membership->status;
+        $suspended = $status === MembershipStatus::PAST_DUE->value;
+
+        if (! $suspended && ! in_array($status, [MembershipStatus::ACTIVE->value, MembershipStatus::TRIALING->value], true)) {
+            throw new SubscriptionRefused(SubscriptionRefusal::NOT_CANCELLABLE);
+        }
+
         if (filled($membership->provider_subscription_id)) {
             $provider = $this->providers->get($membership->provider)
                 ?? throw new SubscriptionRefused(SubscriptionRefusal::UNSUPPORTED_PROVIDER);
@@ -170,10 +180,20 @@ class Memberships
                 throw new SubscriptionRefused(SubscriptionRefusal::PROVIDER_FAILED);
             }
 
+            // Access carries on to the end of what was paid for, and never open-ended: with no
+            // paid-through date, or when the membership was suspended for non-payment, it ends now.
+            $keepsUntil = $suspended ? null : ($membership->current_period_end ?? $membership->ends_at);
+
+            if ($keepsUntil === null || ! $keepsUntil->isFuture()) {
+                $membership->fill(['status' => MembershipStatus::CANCELED->value, 'canceled_at' => now(), 'ends_at' => now()])->save();
+
+                return $membership;
+            }
+
             $membership->fill([
                 'status' => MembershipStatus::CANCELING->value,
                 'canceled_at' => now(),
-                'ends_at' => $membership->current_period_end ?? $membership->ends_at,
+                'ends_at' => $keepsUntil,
             ])->save();
 
             return $membership;

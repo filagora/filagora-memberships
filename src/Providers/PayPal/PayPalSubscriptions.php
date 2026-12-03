@@ -6,16 +6,19 @@ namespace Filagora\Memberships\Providers\PayPal;
 
 use Filagora\Memberships\Enums\MembershipStatus;
 use Filagora\Memberships\Enums\SubscriptionRefusal;
+use Filagora\Memberships\Exceptions\ProviderUnavailable;
 use Filagora\Memberships\Exceptions\SubscriptionRefused;
 use Filagora\Memberships\Models\MembershipPlan;
 use Filagora\Memberships\Models\UserMembership;
 use Filagora\Memberships\Services\Memberships;
 use Filagora\Memberships\Support\Models;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -28,6 +31,65 @@ class PayPalSubscriptions
         private readonly PayPalClient $client,
         private readonly Memberships $memberships,
     ) {}
+
+    /**
+     * Apply what PayPal holds now for the subscription an event is about, not the copy inside the
+     * event: PayPal may deliver events late, out of order or more than once, and an old snapshot
+     * applied after a newer one would undo it. Nothing is asked of PayPal for a subscription no
+     * membership holds.
+     *
+     * @param  array<string, mixed>  $eventResource  The subscription resource inside the event.
+     *
+     * @throws ProviderUnavailable when PayPal could not be asked; asking again later may work.
+     * @throws RuntimeException when PayPal does not know the subscription.
+     */
+    public function refresh(array $eventResource, string $eventType): ?UserMembership
+    {
+        $subscriptionId = trim((string) Arr::get($eventResource, 'id', ''));
+
+        if ($subscriptionId === '' || ! $this->membershipFor($eventResource, $subscriptionId) instanceof UserMembership) {
+            return null;
+        }
+
+        return $this->sync($this->current($subscriptionId), $eventType);
+    }
+
+    /**
+     * Bring a membership up to date with its PayPal subscription, for one whose paid period has
+     * passed with no event saying it was renewed or ended.
+     *
+     * @throws ProviderUnavailable when PayPal could not be asked; asking again later may work.
+     * @throws RuntimeException when PayPal does not know the subscription.
+     */
+    public function reconcile(UserMembership $membership): ?UserMembership
+    {
+        $subscriptionId = trim((string) $membership->provider_subscription_id);
+
+        return $subscriptionId === '' ? null : $this->sync($this->current($subscriptionId), 'RECONCILE');
+    }
+
+    /**
+     * The subscription as PayPal holds it now.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws ProviderUnavailable
+     * @throws RuntimeException
+     */
+    private function current(string $subscriptionId): array
+    {
+        try {
+            return $this->client->getSubscription($subscriptionId);
+        } catch (RequestException $exception) {
+            if ($exception->response->status() === 404) {
+                throw new RuntimeException("PayPal has no subscription {$subscriptionId}.", 0, $exception);
+            }
+
+            throw new ProviderUnavailable("PayPal could not be asked for subscription {$subscriptionId}.", $exception);
+        } catch (ConnectionException|RuntimeException $exception) {
+            throw new ProviderUnavailable("PayPal could not be asked for subscription {$subscriptionId}.", $exception);
+        }
+    }
 
     /**
      * Apply what PayPal says about a subscription to the membership that holds it. A subscription
@@ -49,6 +111,12 @@ class PayPalSubscriptions
 
         if (! $membership instanceof UserMembership || ! $plan instanceof MembershipPlan) {
             return null;
+        }
+
+        // Staff ended it by hand, which leaves the subscription at PayPal alone: what PayPal says
+        // about that subscription must not give the access back.
+        if ($membership->endedByStaffFor($subscriptionId)) {
+            return $membership;
         }
 
         $startTime = $this->time(Arr::get($subscription, 'start_time'));
@@ -169,8 +237,12 @@ class PayPalSubscriptions
             return null;
         }
 
+        // The custom id names the membership a subscription was made for. Once that membership
+        // holds another subscription, this one has been replaced and must not change it.
         /** @var UserMembership|null */
-        return $query->whereKey((int) $found[1])->first();
+        return $query->whereKey((int) $found[1])
+            ->where(fn ($inner) => $inner->whereNull('provider_subscription_id')->orWhere('provider_subscription_id', ''))
+            ->first();
     }
 
     private function planForPayPalPlan(string $planId): ?MembershipPlan
