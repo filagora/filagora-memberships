@@ -117,6 +117,39 @@ it('refuses, reports and logs a delivery it could not verify because PayPal coul
         ->and(webhookLogs()[0]['context']['paypal_status'])->toBe(500);
 });
 
+it('refuses a delivery without PayPal\'s signature headers without asking PayPal, reporting or recording it', function () {
+    Exceptions::fake();
+    PayPal::fakeHttp();
+
+    expect(test()->handler->handle(array_fill_keys(array_keys(PayPal::headers()), ''), [], '{}'))->toBeFalse();
+
+    $headers = PayPal::headers();
+    $headers['paypal-transmission-sig'] = '';
+
+    expect(test()->handler->handle($headers, PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'))))->toBeFalse();
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), 'verify-webhook-signature'));
+    Exceptions::assertNothingReported();
+
+    expect(BillingEventLog::count())->toBe(0)
+        ->and(webhookLogs()[0]['message'])->toBe('PayPal webhook refused: a signature header is missing.')
+        ->and(webhookLogs()[1]['context']['missing_header'])->toBe('paypal-transmission-sig');
+});
+
+it('refuses and logs, without reporting, a delivery PayPal rejects as malformed', function () {
+    Exceptions::fake();
+    PayPal::fakeHttp(['paypal.test/v1/notifications/verify-webhook-signature' => Http::response(['name' => 'INVALID_REQUEST'], 400)]);
+    $payload = PayPal::event('WH-EVT-1', 'BILLING.SUBSCRIPTION.ACTIVATED', PayPal::subscription('I-1'));
+
+    expect(receive($payload))->toBeFalse();
+
+    Exceptions::assertNothingReported();
+
+    expect(BillingEventLog::count())->toBe(0)
+        ->and(webhookLogs()[0]['level_name'])->toBe('WARNING')
+        ->and(webhookLogs()[0]['context']['paypal_status'])->toBe(400);
+});
+
 it('acknowledges a verified delivery that names no event, without recording it', function () {
     verifiedBy();
 
