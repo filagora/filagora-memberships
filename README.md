@@ -175,6 +175,10 @@ differs. Publish it with `php artisan vendor:publish --tag=filagora-memberships-
 Extend through documented contracts, events and registries. Anything not documented
 is `@internal`.
 
+Step-by-step guides: [take payments with PayPal](docs/take-payments-with-paypal.md),
+[start and cancel memberships](docs/start-and-cancel-memberships.md) and
+[grant access with plans](docs/grant-access-with-plans.md).
+
 ## Testing
 
 ```bash
